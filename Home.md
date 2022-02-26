@@ -1,59 +1,98 @@
 ```
-import { Inject, Injectable } from "@angular/core";
-import { ApplicationInsights, ICustomProperties, ITelemetryItem, SeverityLevel } from "@microsoft/applicationinsights-web";
-import { WINDOW } from "../model/constants";
-import { AuthenticationService } from "./authentication.service";
-import { SettingsProviderService } from "./settings-provider.service";
+import { ChangeDetectorRef, Component, HostListener, OnDestroy, OnInit } from "@angular/core";
+import { ActivatedRouteSnapshot, ResolveEnd, Router } from "@angular/router";
+import { ToasterConfig } from "angular2-toaster";
+import { Subscription } from "rxjs";
+import { filter } from "rxjs/operators";
+import { AuthenticationService } from "./core/services/authentication.service";
+import { BusyIndicatorService } from "./core/services/busy-indicator.service";
+import { ExtranetRedirectService } from "./core/services/extranet-redirect.service";
+import { IdleService } from "./core/services/idle.service";
+import { MonitoringService } from "./core/services/monitoring.service";
 
-@Injectable({
-  providedIn: "root",
-  deps: [SettingsProviderService]
+@Component({
+    selector: "app-dashboard",
+    templateUrl: "./app.component.html",
+    styleUrls: ["./app.component.css"]
 })
-export class MonitoringService {
-  constructor(
-    private appInsights: ApplicationInsights,
-    private authService: AuthenticationService,
-    private settingsProvider: SettingsProviderService,
-    @Inject(WINDOW) private window: Window) {
+export class AppComponent implements OnInit, OnDestroy {
+    private idleLogoutSubscription = new Subscription();
+    private routerSubscription = new Subscription();
+    private busyIndicatorSubscription = new Subscription();
+    isBusy = false;
+    toasterConfig = new ToasterConfig({
+        timeout: 10000,
+        positionClass: "toast-top-center",
+        tapToDismiss: true,
+        animation: "fade",
+        limit: 1
+    });
 
-    this.initilise();
-  }
+    constructor(
+        private authService: AuthenticationService,
+        private extranetRedirectService: ExtranetRedirectService,
+        private busyIndicatorService: BusyIndicatorService,
+        private router: Router,
+        private idleService: IdleService,
+        private monitoringService: MonitoringService,
+        private changeDetector: ChangeDetectorRef
+    ) { }
 
-  logError(error: Error): void {
-    this.appInsights.trackException({ exception: error });
-  }
-
-  logInfo(message: string): void {
-    this.appInsights.trackTrace({ message: message, severityLevel: SeverityLevel.Information });
-  }
-
-  logPageView(componentId: string, url: string = this.window.location.pathname): void {
-    this.appInsights.trackPageView({ name: componentId, uri: url });
-  }
-
-  logEvent(name: string, properties: any): void {
-    properties.url = this.window.location.pathname;
-
-    this.appInsights.trackEvent({ name, properties: properties });
-  }
-
-  private initilise(): void {
-    this.appInsights.loadAppInsights();
-
-    if (this.authService.getUserId()) {
-      this.appInsights.setAuthenticatedUserContext(this.authService.getUserId());
+    ngOnInit(): void {
+        this.initialiseBusyIndicator();
+        this.initialiseIdleLogout();
+        this.initialiseRouteTracking();
     }
 
-    this.appInsights.addTelemetryInitializer(envelope => this.addCustomProperties(envelope,
-      {
-        environment: this.settingsProvider.environment
-      }));
-  }
+    ngOnDestroy(): void {
+        this.idleLogoutSubscription.unsubscribe();
+        this.busyIndicatorSubscription.unsubscribe();
+        this.routerSubscription.unsubscribe();
+    }
 
-  private addCustomProperties(envelope: ITelemetryItem, data?: ICustomProperties): void {
-    envelope.tags = envelope.tags || [];
-    envelope.tags.push({ "ai.cloud.role": "AdviserDashboard.Web" });
-    envelope.data = data;
-  }
+    @HostListener("window:keydown.Tab", ["$event"])
+    handleKeyboardEvent(event: KeyboardEvent): void {
+        if (!this.isBusy) {
+            return;
+        }
+
+        event.preventDefault();
+    }
+
+    private initialiseRouteTracking(): void {
+        this.routerSubscription = this.router.events
+            .pipe(filter((event): event is ResolveEnd => event instanceof ResolveEnd))
+            .subscribe((event) => {
+                const activatedComponent = this.getActivatedComponent(event.state.root);
+                if (activatedComponent) {
+                    this.monitoringService.logPageView(activatedComponent.id, event.url);
+                }
+            });
+    }
+
+    private initialiseBusyIndicator(): void {
+        this.busyIndicatorSubscription = this.busyIndicatorService.visibility
+            .subscribe((value) => this.onBusyIndicatorVisibilityChange(value));
+    }
+
+    private initialiseIdleLogout(): void {
+        this.idleLogoutSubscription = this.idleService.idle$.subscribe(s => {
+            this.authService.logout();
+            this.extranetRedirectService.redirectToLogin();
+        });
+    }
+
+    private onBusyIndicatorVisibilityChange(value: boolean): void {
+        this.isBusy = value;
+        this.changeDetector.detectChanges();
+    }
+
+    private getActivatedComponent(snapshot: ActivatedRouteSnapshot): any {
+        if (snapshot.firstChild) {
+            return this.getActivatedComponent(snapshot.firstChild);
+        }
+
+        return snapshot.component;
+    }
 }
 ```
